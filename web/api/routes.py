@@ -111,7 +111,6 @@ def _fetch_metadata_thread(url: str, loop: asyncio.AbstractEventLoop):
     try:
         push(ws_manager.set_progress("Resolving URL…"))
 
-        # Detect platform and pick metadata client
         url_lower = url.lower()
         tracks = []
         meta = {}
@@ -119,67 +118,59 @@ def _fetch_metadata_thread(url: str, loop: asyncio.AbstractEventLoop):
         if "spotify.com" in url_lower or "spotify:" in url_lower:
             from SpotiFLAC.providers.spotify_metadata import SpotifyMetadataClient
             client = SpotifyMetadataClient()
-            result = client.resolve_url(url)
-            tracks = result.get("tracks", [])
+            # get_url() returns: (name, tracks: list[TrackMetadata], cover: str, extra: dict)
+            name, tracks, cover, extra = client.get_url(url)
+
             meta = {
-                "title": result.get("name", ""),
-                "artist": result.get("artist", ""),
-                "cover": result.get("cover_url", ""),
-                "quality": "FLAC",
-                "source": "spotify",
+                "title":       name,
+                "artist":      extra.get("artist", extra.get("name", "")),
+                "cover":       cover or extra.get("cover_url", ""),
+                "quality":     "FLAC",
+                "source":      "spotify",
                 "track_count": len(tracks),
             }
-            if result.get("description"):
-                meta["description"] = result["description"]
-            if result.get("followers") is not None:
-                meta["followers"] = result["followers"]
-            if result.get("owner"):
-                meta["owner"] = result["owner"]
-            if result.get("release_date"):
-                meta["release_date"] = result["release_date"]
+            # Optional extra fields
+            for field in ("description", "followers", "owner", "release_date",
+                          "biography", "listeners", "rank"):
+                val = extra.get(field)
+                if val is not None:
+                    meta[field] = val
 
         elif "tidal.com" in url_lower:
-            from SpotiFLAC.providers.tidal_metadata import TidalMetadataClient
-            client = TidalMetadataClient()
-            result = client.resolve_url(url)
-            tracks = result.get("tracks", [])
-            meta = {
-                "title": result.get("name", ""),
-                "artist": result.get("artist", ""),
-                "cover": result.get("cover_url", ""),
-                "quality": "FLAC",
-                "source": "tidal",
-                "track_count": len(tracks),
-            }
+            push(ws_manager.log("Tidal URL detected — fetching via SpotiflacDownloader…", "info"))
+            meta = {"title": "Tidal URL", "source": "tidal", "quality": "FLAC", "track_count": 0}
+            push(ws_manager.set_metadata(meta))
+            push(ws_manager.show_tracklist([]))
+            push(ws_manager.set_progress("Tidal metadata requires download to resolve."))
+            return
 
         elif "music.apple.com" in url_lower:
-            from SpotiFLAC.providers.apple_music_metadata import AppleMusicMetadataClient
-            client = AppleMusicMetadataClient()
-            result = client.resolve_url(url)
-            tracks = result.get("tracks", [])
-            meta = {
-                "title": result.get("name", ""),
-                "artist": result.get("artist", ""),
-                "cover": result.get("cover_url", ""),
-                "quality": "AAC",
-                "source": "apple",
-                "track_count": len(tracks),
-            }
+            push(ws_manager.log("Apple Music URL detected.", "info"))
+            meta = {"title": "Apple Music URL", "source": "apple", "quality": "AAC", "track_count": 0}
+            push(ws_manager.set_metadata(meta))
+            push(ws_manager.show_tracklist([]))
+            push(ws_manager.set_progress("Apple Music metadata requires download to resolve."))
+            return
+
         else:
-            push(ws_manager.log("Unsupported URL. Paste a Spotify, Tidal, or Apple Music link.", "error"))
+            push(ws_manager.log(
+                "Unsupported URL. Paste a Spotify, Tidal, or Apple Music link.", "error"
+            ))
             return
 
         push(ws_manager.set_metadata(meta))
 
-        # Serialise tracks to dicts
+        # Serialise TrackMetadata objects → plain dicts for JSON/WS
         track_list = []
         for i, t in enumerate(tracks):
             if hasattr(t, "model_dump"):
                 td = t.model_dump()
             elif hasattr(t, "__dict__"):
                 td = dict(t.__dict__)
+            elif isinstance(t, dict):
+                td = dict(t)
             else:
-                td = dict(t) if isinstance(t, dict) else {}
+                td = {}
             td["_index"] = i
             track_list.append(td)
 
@@ -188,11 +179,8 @@ def _fetch_metadata_thread(url: str, loop: asyncio.AbstractEventLoop):
 
         # Save to history
         try:
-            import sys, os
-            sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
             from SpotiFLAC.core.session_memory import add_url_to_history
             add_url_to_history({
-                "url": url,
                 "label": meta.get("title", ""),
                 "cover": meta.get("cover", ""),
                 "track_count": len(track_list),
