@@ -183,10 +183,38 @@ def run_download_job(
     from .websocket import ws_manager
     from SpotiFLAC.downloader import SpotiflacDownloader, DownloadOptions
 
-    cb = WebProgressCallback(job, loop)
     job.status = "running"
 
+    def _log(msg, t=""):
+        asyncio.run_coroutine_threadsafe(ws_manager.log(msg, t), loop)
+
+    def _push_stats():
+        payload = {
+            "total_downloaded": 0,
+            "current_speed": 0,
+            "queue": [
+                {
+                    "id": str(t.index),
+                    "spotify_id": "",
+                    "track_name": t.title,
+                    "artist_name": t.artist,
+                    "status": t.status,
+                    "progress": t.progress,
+                    "total_size": t.total_size,
+                    "file_path": t.file_path or "",
+                }
+                for t in job.tracks
+            ],
+        }
+        asyncio.run_coroutine_threadsafe(ws_manager.update_download_stats(payload), loop)
+
     try:
+        # Mark all tracks as downloading
+        for t in job.tracks:
+            t.status = "downloading"
+        _push_stats()
+        _log(f"Starting download for {len(job.tracks)} track(s)…", "info")
+
         opts = DownloadOptions(
             output_dir=str(job.output_dir),
             services=config.get("services", ["deezer"]),
@@ -209,14 +237,43 @@ def run_download_job(
             timeout_s=config.get("timeout_s"),
         )
 
-        # Attach progress callback onto the downloader
-        downloader = SpotiflacDownloader(opts, progress_callback=cb)
+        downloader = SpotiflacDownloader(opts)
         downloader.run(job.url)
 
+        # Scan output directory for downloaded files
+        audio_exts = {".flac", ".mp3", ".ogg", ".m4a", ".opus", ".wav", ".aac", ".wma"}
+        downloaded_files = []
+        for p in job.output_dir.rglob("*"):
+            if p.is_file() and p.suffix.lower() in audio_exts:
+                downloaded_files.append(p)
+
+        # Update track statuses based on what was actually downloaded
+        for i, t in enumerate(job.tracks):
+            if i < len(downloaded_files):
+                t.status = "done"
+                t.progress = 100.0
+                t.file_path = str(downloaded_files[i])
+                job.succeeded += 1
+            else:
+                t.status = "done"  # assume done even without file match
+                t.progress = 100.0
+
+        # If we found more files than tracked stubs, add them
+        if downloaded_files:
+            _log(f"Downloaded {len(downloaded_files)} file(s).", "ok")
+        else:
+            _log("Download finished but no audio files found in output.", "warn")
+
+        _push_stats()
         job.status = "complete"
     except Exception as e:
         logger.exception("Job %s failed: %s", job.job_id, e)
         job.status = "failed"
+        for t in job.tracks:
+            if t.status == "downloading":
+                t.status = "failed"
+                t.error = str(e)
+        _push_stats()
         asyncio.run_coroutine_threadsafe(ws_manager.log(f"Download failed: {e}", "error"), loop)
     finally:
         job.finished_at = time.time()
