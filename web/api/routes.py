@@ -92,6 +92,33 @@ def get_network_status():
         return {"ip": "Unavailable", "country_name": "Unknown", "country_code": ""}
 
 
+@router.get("/status/debug-files")
+def debug_files():
+    """Debug: list all files in TEMP_DIR and DATA_DIR."""
+    from ..config import TEMP_DIR, DATA_DIR
+    result = {"temp_dir": str(TEMP_DIR), "data_dir": str(DATA_DIR), "temp_files": [], "data_files": []}
+    try:
+        for p in TEMP_DIR.rglob("*"):
+            if p.is_file():
+                result["temp_files"].append({
+                    "path": str(p.relative_to(TEMP_DIR)),
+                    "size_kb": round(p.stat().st_size / 1024, 1),
+                    "ext": p.suffix,
+                })
+    except Exception as e:
+        result["temp_error"] = str(e)
+    try:
+        for p in DATA_DIR.rglob("*"):
+            if p.is_file():
+                result["data_files"].append({
+                    "path": str(p.relative_to(DATA_DIR)),
+                    "size_kb": round(p.stat().st_size / 1024, 1),
+                })
+    except Exception as e:
+        result["data_error"] = str(e)
+    return result
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # METADATA FETCH
 # ══════════════════════════════════════════════════════════════════════════════
