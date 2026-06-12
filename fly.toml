@@ -1,0 +1,36 @@
+# fly.toml — SpotiFLAC Web deployment config for Fly.io
+# Generated for: asmitsharma-alt/SpotiFLAC-Web
+
+app = "spotiflac-web"
+primary_region = "sin"   # Singapore — closest to India
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  HOST         = "0.0.0.0"
+  PORT         = "8080"
+  DATA_DIR     = "/app/data"
+  TEMP_DIR     = "/app/tmp"
+  ALLOWED_IPS  = ""        # Set to your IP to restrict access
+
+[http_service]
+  internal_port        = 8080
+  force_https          = true
+  auto_stop_machines   = true     # Free tier: stops when idle
+  auto_start_machines  = true     # Wakes on first request
+  min_machines_running = 0        # Set to 1 to keep always-on (costs ~$2/mo)
+
+  [http_service.concurrency]
+    type       = "requests"
+    hard_limit = 25
+    soft_limit = 20
+
+[[vm]]
+  size   = "shared-cpu-1x"   # Free tier machine
+  memory = "256mb"
+
+# Uncomment to add persistent storage for settings/history (free 1GB)
+# [[mounts]]
+#   source      = "spotiflac_data"
+#   destination = "/app/data"
