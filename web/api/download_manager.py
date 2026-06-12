@@ -280,9 +280,17 @@ def run_download_job(
         # Scan output directory for downloaded files
         audio_exts = {".flac", ".mp3", ".ogg", ".m4a", ".opus", ".wav", ".aac", ".wma"}
         downloaded_files = []
-        for p in job.output_dir.rglob("*"):
-            if p.is_file() and p.suffix.lower() in audio_exts:
-                downloaded_files.append(p)
+
+        # Debug: log ALL files in the output dir
+        all_files = list(job.output_dir.rglob("*"))
+        _log(f"Output dir: {job.output_dir}", "info")
+        _log(f"Total files in output dir: {len([f for f in all_files if f.is_file()])}", "info")
+        for f in all_files:
+            if f.is_file():
+                size_kb = f.stat().st_size / 1024
+                _log(f"  → {f.name} ({size_kb:.1f} KB)", "info")
+                if f.suffix.lower() in audio_exts:
+                    downloaded_files.append(f)
 
         # Update track statuses based on what was actually downloaded
         for i, t in enumerate(job.tracks):
