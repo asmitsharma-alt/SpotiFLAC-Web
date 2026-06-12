@@ -336,11 +336,13 @@ class DeezerProvider(BaseProvider):
     def _download_flac_raw(self, isrc: str, output_dir: str) -> Optional[Dict[str, Any]]:
         track_data = self._get_track_by_isrc(isrc)
         if not track_data:
+            print("[debug] _download_flac_raw: No track data from ISRC")
             return None
 
         meta     = self._extract_metadata(track_data)
         track_id = track_data.get("id")
         if not track_id:
+            print("[debug] _download_flac_raw: No track ID in track_data")
             return None
 
         logger.info("[deezer] Found: %s - %s (ID: %s)", meta["artists"], meta["title"], track_id)
@@ -354,11 +356,13 @@ class DeezerProvider(BaseProvider):
 
             if not api_data.get("success"):
                 logger.warning("[deezer] Unable to resolve link: %s", api_data.get("message", "Unknown error"))
+                print(f"[debug] _download_flac_raw: Resolver failed: {api_data.get('message')}")
                 return None
 
             download_url = api_data.get("direct_download_url") or api_data.get("download_url")
             if not download_url:
                 logger.warning("[deezer] No download URL returned by the resolver.")
+                print("[debug] _download_flac_raw: No download URL returned")
                 return None
 
             requires_decryption = api_data.get("requires_client_decryption", False)
@@ -371,6 +375,7 @@ class DeezerProvider(BaseProvider):
 
         except Exception as exc:
             logger.warning("[deezer] Resolver API failed: %s", exc)
+            print(f"[debug] _download_flac_raw: Exception calling resolver API: {exc}")
             return None
 
         out_dir_path = Path(output_dir)
@@ -384,6 +389,7 @@ class DeezerProvider(BaseProvider):
             self._http.stream_to_file(download_url, str(temp_path), self._progress_cb)
         except Exception as exc:
             logger.warning("[deezer] Download failed: %s", exc)
+            print(f"[debug] _download_flac_raw: stream_to_file failed: {exc}")
             if temp_path.exists():
                 temp_path.unlink()
             return None
@@ -393,6 +399,7 @@ class DeezerProvider(BaseProvider):
             try:
                 success = self._decrypt_file(temp_path, file_path, str(track_id))
                 if not success:
+                    print("[debug] _download_flac_raw: Decryption returned False")
                     if file_path.exists():
                         file_path.unlink()
                     return None
@@ -464,7 +471,12 @@ class DeezerProvider(BaseProvider):
 
             download_data = self._download_flac_raw(isrc_to_use, output_dir)
 
-            if not download_data or not Path(download_data["file_path"]).exists():
+            if not download_data:
+                print("[debug] download_track: download_data is None")
+                return DownloadResult.fail(self.name, "No file downloaded")
+                
+            if not Path(download_data["file_path"]).exists():
+                print(f"[debug] download_track: File does not exist at {download_data['file_path']}")
                 return DownloadResult.fail(self.name, "No file downloaded")
                 
             downloaded_path = Path(download_data["file_path"])

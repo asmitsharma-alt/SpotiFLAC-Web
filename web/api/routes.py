@@ -124,6 +124,10 @@ def test_download():
     """Test a direct download via Deezer provider to see file paths."""
     from ..config import TEMP_DIR
     import traceback
+    import sys, io
+    out_buf = io.StringIO()
+    old_stdout = sys.stdout
+    sys.stdout = out_buf
     try:
         from SpotiFLAC.providers.deezer import DeezerProvider
         from SpotiFLAC.core.models import TrackMetadata
@@ -152,10 +156,13 @@ def test_download():
             "file_path": result.file_path,
             "error": result.error,
             "out_dir_absolute": str(out_dir.absolute()),
-            "files_after": [str(p.absolute()) for p in files_after]
+            "files_after": [str(p.absolute()) for p in files_after],
+            "debug_prints": out_buf.getvalue()
         }
     except Exception as e:
-        return {"exception": str(e), "traceback": traceback.format_exc()}
+        return {"exception": str(e), "traceback": traceback.format_exc(), "debug_prints": out_buf.getvalue()}
+    finally:
+        sys.stdout = old_stdout
 
 
 # ══════════════════════════════════════════════════════════════════════════════
