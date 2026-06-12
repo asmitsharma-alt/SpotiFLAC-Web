@@ -119,6 +119,40 @@ def debug_files():
     return result
 
 
+@router.get("/status/test-download")
+def test_download():
+    """Test a direct download via Deezer provider to see file paths."""
+    from ..config import TEMP_DIR
+    from SpotiFLAC.providers.deezer import DeezerProvider
+    from SpotiFLAC.core.models import TrackMetadata
+    import uuid, os
+    
+    out_dir = TEMP_DIR / f"test-{uuid.uuid4()}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    
+    provider = DeezerProvider()
+    meta = TrackMetadata(
+        id="4cOdK2wGLETKBW3PvgPWqT",
+        title="Never Gonna Give You Up",
+        artists=["Rick Astley"],
+        first_artist="Rick Astley",
+        album="Whenever You Need Somebody",
+        duration_ms=213000,
+        isrc="GBARL9300135"
+    )
+    
+    result = provider.download_track(meta, str(out_dir))
+    
+    files_after = list(out_dir.rglob("*"))
+    return {
+        "success": result.success,
+        "file_path": result.file_path,
+        "error": result.error,
+        "out_dir_absolute": str(out_dir.absolute()),
+        "files_after": [str(p.absolute()) for p in files_after]
+    }
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # METADATA FETCH
 # ══════════════════════════════════════════════════════════════════════════════
