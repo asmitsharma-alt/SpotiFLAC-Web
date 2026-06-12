@@ -105,14 +105,13 @@ export function MetadataCard() {
 }
 
 function DownloadAllBtn({ tracks, url }) {
-  const { addToast, setActiveJobId } = useStore();
+  const { settings, addToast, setActiveJobId } = useStore();
   const indices = tracks.map((_, i) => i);
 
   async function handleDownloadAll() {
     if (!url || !indices.length) return;
     try {
-      const config = { services: ["deezer"], quality: "LOSSLESS", allow_fallback: true };
-      const { job_id } = await api.startDownload(url, indices, config);
+      const { job_id } = await api.startDownload(url, indices, settings);
       setActiveJobId(job_id);
       addToast(`Download started! (${indices.length} tracks)`, "success");
     } catch (err) {

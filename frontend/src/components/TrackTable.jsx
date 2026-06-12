@@ -11,7 +11,7 @@ function msToTime(ms) {
 }
 
 export function TrackTable() {
-  const { tracks, currentUrl, addToast, setActiveJobId } = useStore();
+  const { tracks, currentUrl, settings, addToast, setActiveJobId } = useStore();
   const [filter, setFilter] = useState("");
   const [sortKey, setSortKey] = useState("_index");
   const [sortDir, setSortDir] = useState(1);
@@ -70,8 +70,7 @@ export function TrackTable() {
   async function downloadTrack(track) {
     if (!currentUrl) return;
     try {
-      const config = { services: ["deezer"], quality: "LOSSLESS", allow_fallback: true };
-      const { job_id } = await api.startDownload(currentUrl, [track._index], config);
+      const { job_id } = await api.startDownload(currentUrl, [track._index], settings);
       setActiveJobId(job_id);
       addToast(`Downloading: ${track.title}`, "info");
     } catch (err) {
@@ -82,8 +81,7 @@ export function TrackTable() {
   async function downloadSelected() {
     if (!currentUrl || !selected.size) return;
     try {
-      const config = { services: ["deezer"], quality: "LOSSLESS", allow_fallback: true };
-      const { job_id } = await api.startDownload(currentUrl, [...selected], config);
+      const { job_id } = await api.startDownload(currentUrl, [...selected], settings);
       setActiveJobId(job_id);
       addToast(`Downloading ${selected.size} tracks…`, "success");
     } catch (err) {
