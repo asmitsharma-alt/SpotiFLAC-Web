@@ -139,6 +139,7 @@ def test_download():
             artists=["Rick Astley"],
             first_artist="Rick Astley",
             album="Whenever You Need Somebody",
+            album_artist="Rick Astley",
             duration_ms=213000,
             isrc="GBARL9300135"
         )
