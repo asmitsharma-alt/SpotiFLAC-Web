@@ -170,6 +170,34 @@ class WebProgressCallback:
 
 # ── Download runner ──────────────────────────────────────────────────────────
 
+# ── Stdout → WebSocket redirector ────────────────────────────────────────────
+
+class _WsStdoutRedirector:
+    """Captures print() output and forwards each line to the WebSocket log."""
+
+    def __init__(self, original_stdout, log_fn):
+        self._orig = original_stdout
+        self._log = log_fn
+        self._buf = ""
+
+    def write(self, s):
+        if self._orig:
+            self._orig.write(s)
+        self._buf += s
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            line = line.strip()
+            if line:
+                self._log(line, "info")
+
+    def flush(self):
+        if self._orig:
+            self._orig.flush()
+        if self._buf.strip():
+            self._log(self._buf.strip(), "info")
+            self._buf = ""
+
+
 def run_download_job(
     job: DownloadJob,
     selected_indices: list[int],
@@ -208,6 +236,11 @@ def run_download_job(
         }
         asyncio.run_coroutine_threadsafe(ws_manager.update_download_stats(payload), loop)
 
+    # Redirect stdout so all print() from the downloader reaches the browser
+    import sys
+    original_stdout = sys.stdout
+    redirector = _WsStdoutRedirector(original_stdout, _log)
+
     try:
         # Mark all tracks as downloading
         for t in job.tracks:
@@ -237,8 +270,12 @@ def run_download_job(
             timeout_s=config.get("timeout_s"),
         )
 
+        # Redirect stdout during download so print() output reaches the browser
+        sys.stdout = redirector
         downloader = SpotiflacDownloader(opts)
         downloader.run(job.url)
+        sys.stdout = original_stdout
+        redirector.flush()
 
         # Scan output directory for downloaded files
         audio_exts = {".flac", ".mp3", ".ogg", ".m4a", ".opus", ".wav", ".aac", ".wma"}
@@ -267,6 +304,7 @@ def run_download_job(
         _push_stats()
         job.status = "complete"
     except Exception as e:
+        sys.stdout = original_stdout
         logger.exception("Job %s failed: %s", job.job_id, e)
         job.status = "failed"
         for t in job.tracks:
@@ -276,6 +314,7 @@ def run_download_job(
         _push_stats()
         asyncio.run_coroutine_threadsafe(ws_manager.log(f"Download failed: {e}", "error"), loop)
     finally:
+        sys.stdout = original_stdout
         job.finished_at = time.time()
         asyncio.run_coroutine_threadsafe(
             ws_manager.download_finished(job.status == "complete"), loop
