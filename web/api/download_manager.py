@@ -1,0 +1,238 @@
+"""
+Job-based Download Manager
+Handles download lifecycle: create job → run in background → stream file to browser → cleanup.
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+import os
+import shutil
+import time
+import uuid
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from threading import Thread
+from typing import Any
+
+from ..config import TEMP_DIR, JOB_TTL_SECONDS
+
+logger = logging.getLogger(__name__)
+
+
+# ── Data structures ──────────────────────────────────────────────────────────
+
+@dataclass
+class TrackStatus:
+    index: int
+    title: str
+    artist: str
+    status: str = "queued"        # queued | downloading | done | failed | skipped
+    progress: float = 0.0         # 0–100
+    file_path: str | None = None
+    error: str | None = None
+    total_size: int = 0
+    provider: str = ""
+
+
+@dataclass
+class DownloadJob:
+    job_id: str
+    url: str
+    status: str = "pending"       # pending | running | complete | failed
+    tracks: list[TrackStatus] = field(default_factory=list)
+    created_at: float = field(default_factory=time.time)
+    finished_at: float | None = None
+    output_dir: Path = field(default=Path("."))
+    succeeded: int = 0
+    failed: int = 0
+    total_downloaded_bytes: int = 0
+
+
+# ── Registry ─────────────────────────────────────────────────────────────────
+
+_jobs: dict[str, DownloadJob] = {}
+
+
+def get_job(job_id: str) -> DownloadJob | None:
+    return _jobs.get(job_id)
+
+
+def create_job(url: str) -> DownloadJob:
+    job_id = str(uuid.uuid4())
+    output_dir = TEMP_DIR / job_id
+    output_dir.mkdir(parents=True, exist_ok=True)
+    job = DownloadJob(job_id=job_id, url=url, output_dir=output_dir)
+    _jobs[job_id] = job
+    return job
+
+
+def cleanup_old_jobs():
+    """Remove jobs and temp dirs older than JOB_TTL_SECONDS."""
+    now = time.time()
+    dead = [
+        jid for jid, j in list(_jobs.items())
+        if (j.finished_at or j.created_at) + JOB_TTL_SECONDS < now
+    ]
+    for jid in dead:
+        job = _jobs.pop(jid, None)
+        if job and job.output_dir.exists():
+            shutil.rmtree(job.output_dir, ignore_errors=True)
+            logger.info("Cleaned up job %s", jid)
+
+
+# ── Progress callback (passed into SpotiflacDownloader) ──────────────────────
+
+class WebProgressCallback:
+    """
+    Adapter between SpotiflacDownloader's progress callbacks and our WebSocket manager.
+    All ws_manager calls are fire-and-forget using asyncio.run_coroutine_threadsafe.
+    """
+
+    def __init__(self, job: DownloadJob, loop: asyncio.AbstractEventLoop):
+        self.job = job
+        self.loop = loop
+
+    def _push(self, coro):
+        asyncio.run_coroutine_threadsafe(coro, self.loop)
+
+    def _build_stats_payload(self) -> dict:
+        return {
+            "total_downloaded": self.job.total_downloaded_bytes,
+            "current_speed": 0,
+            "queue": [
+                {
+                    "id": str(t.index),
+                    "spotify_id": "",
+                    "track_name": t.title,
+                    "artist_name": t.artist,
+                    "status": t.status,
+                    "progress": t.progress,
+                    "total_size": t.total_size,
+                    "file_path": t.file_path or "",
+                }
+                for t in self.job.tracks
+            ],
+        }
+
+    def on_track_start(self, index: int, title: str, artist: str):
+        if index < len(self.job.tracks):
+            self.job.tracks[index].status = "downloading"
+        self._push_stats()
+
+    def on_track_progress(self, index: int, downloaded: int, total: int):
+        if index < len(self.job.tracks):
+            t = self.job.tracks[index]
+            t.total_size = total
+            t.progress = (downloaded / total * 100) if total else 0
+            self.job.total_downloaded_bytes += downloaded
+        self._push_stats()
+
+    def on_track_done(self, index: int, file_path: str, provider: str):
+        if index < len(self.job.tracks):
+            t = self.job.tracks[index]
+            t.status = "done"
+            t.progress = 100.0
+            t.file_path = file_path
+            t.provider = provider
+        self.job.succeeded += 1
+        self._push_stats()
+
+    def on_track_failed(self, index: int, error: str):
+        if index < len(self.job.tracks):
+            t = self.job.tracks[index]
+            t.status = "failed"
+            t.error = error
+        self.job.failed += 1
+        self._push_stats()
+
+    def on_track_skipped(self, index: int, file_path: str):
+        if index < len(self.job.tracks):
+            t = self.job.tracks[index]
+            t.status = "skipped"
+            t.file_path = file_path
+        self._push_stats()
+
+    def on_log(self, message: str, type: str = ""):
+        from .websocket import ws_manager
+        self._push(ws_manager.log(message, type))
+
+    def on_progress_label(self, label: str):
+        from .websocket import ws_manager
+        self._push(ws_manager.set_progress(label))
+
+    def _push_stats(self):
+        from .websocket import ws_manager
+        self._push(ws_manager.update_download_stats(self._build_stats_payload()))
+
+
+# ── Download runner ──────────────────────────────────────────────────────────
+
+def run_download_job(
+    job: DownloadJob,
+    selected_indices: list[int],
+    config: dict[str, Any],
+    loop: asyncio.AbstractEventLoop,
+):
+    """
+    Called in a background thread.
+    Runs SpotiflacDownloader for the job and updates job state.
+    """
+    from .websocket import ws_manager
+    from SpotiFLAC.downloader import SpotiflacDownloader, DownloadOptions
+
+    cb = WebProgressCallback(job, loop)
+    job.status = "running"
+
+    try:
+        opts = DownloadOptions(
+            output_dir=str(job.output_dir),
+            services=config.get("services", ["deezer"]),
+            filename_format=config.get("filename_format", "{title} - {artist}"),
+            use_track_numbers=config.get("use_track_numbers", False),
+            use_album_track_numbers=config.get("use_album_track_numbers", False),
+            use_artist_subfolders=config.get("use_artist_subfolders", False),
+            use_album_subfolders=config.get("use_album_subfolders", False),
+            first_artist_only=config.get("first_artist_only", False),
+            quality=config.get("quality", "LOSSLESS"),
+            allow_fallback=config.get("allow_fallback", True),
+            embed_lyrics=config.get("lyrics", True),
+            lyrics_providers=config.get("lyrics_providers", ["spotify", "lrclib"]),
+            enrich_metadata=config.get("enrich_metadata", True),
+            enrich_providers=config.get("enrich_providers", ["deezer"]),
+            qobuz_local_api_url=config.get("qobuz_local_api_url"),
+            track_max_retries=config.get("track_max_retries", 0),
+            post_download_action="none",
+            tidal_custom_api=config.get("tidal_custom_api"),
+            timeout_s=config.get("timeout_s"),
+        )
+
+        # Attach progress callback onto the downloader
+        downloader = SpotiflacDownloader(opts, progress_callback=cb)
+        downloader.run(job.url)
+
+        job.status = "complete"
+    except Exception as e:
+        logger.exception("Job %s failed: %s", job.job_id, e)
+        job.status = "failed"
+        asyncio.run_coroutine_threadsafe(ws_manager.log(f"Download failed: {e}", "error"), loop)
+    finally:
+        job.finished_at = time.time()
+        asyncio.run_coroutine_threadsafe(
+            ws_manager.download_finished(job.status == "complete"), loop
+        )
+        cleanup_old_jobs()
+
+
+# ── ZIP builder ──────────────────────────────────────────────────────────────
+
+def build_zip(job: DownloadJob) -> bytes:
+    """Package all successfully downloaded files into a ZIP and return as bytes."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for t in job.tracks:
+            if t.file_path and Path(t.file_path).exists():
+                zf.write(t.file_path, Path(t.file_path).name)
+    return buf.getvalue()

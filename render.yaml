@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: spotiflac-web
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+
+    # Render sets PORT automatically; our CMD uses ${PORT:-8080}
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATA_DIR
+        value: /app/data
+      - key: TEMP_DIR
+        value: /app/tmp
+      - key: JOB_TTL_SECONDS
+        value: "3600"
+      - key: ALLOWED_IPS
+        value: ""           # ← Fill in your home IP, or leave empty
+
+    # Uncomment to add a persistent disk (paid plans only)
+    # disk:
+    #   name: spotiflac-data
+    #   mountPath: /app/data
+    #   sizeGB: 1
+
+    healthCheckPath: /api/version

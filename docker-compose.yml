@@ -1,0 +1,18 @@
+version: "3.8"
+
+services:
+  spotiflac:
+    build: .
+    container_name: spotiflac-web
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      - ./data:/app/data      # Persistent: settings, profiles, history
+      - ./tmp:/app/tmp        # Temp download files (auto-cleaned after 1hr)
+    env_file: .env
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/version"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
