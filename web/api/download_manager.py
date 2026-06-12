@@ -300,8 +300,10 @@ def run_download_job(
                 t.file_path = str(downloaded_files[i])
                 job.succeeded += 1
             else:
-                t.status = "done"  # assume done even without file match
+                t.status = "failed"
                 t.progress = 100.0
+                t.error = "No file downloaded (providers failed)"
+                job.failed += 1
 
         # If we found more files than tracked stubs, add them
         if downloaded_files:
